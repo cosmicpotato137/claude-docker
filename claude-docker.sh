@@ -236,6 +236,31 @@ for f in ${mounts_files[@]+"${mounts_files[@]}"}; do
   read_mounts_file "$f"
 done
 
+# Skills: mount the global (~/.agents/skills) and project-local (./.agents/skills)
+# skills directories read-only at the locations where Claude loads them. The
+# destinations are internal plumbing, excluded from the --add-dir loop below.
+skills_dests=()
+is_skills_dest() {
+  local d
+  for d in ${skills_dests[@]+"${skills_dests[@]}"}; do
+    [ "$1" = "$d" ] && return 0
+  done
+  return 1
+}
+add_skills_dir() {
+  local host="$1" dest="$2" resolved i
+  [ -d "$host" ] || return 0
+  resolved="$(resolve "$host")"
+  # Skip a host already mounted, e.g. ~/.agents/skills when run from $HOME.
+  for i in "${!mount_srcs[@]}"; do
+    [ "${mount_srcs[i]}" != "$resolved" ] || return 0
+  done
+  add_mount ro "$host:$dest"
+  skills_dests+=("$dest")
+}
+add_skills_dir "$HOME/.agents/skills" "/home/node/.claude/skills"
+add_skills_dir "$folder/.agents/skills" "/workspace/.claude/skills"
+
 # Refuse to mount this script or the parent directory
 for ((i = 0; i < ${#mount_srcs[@]}; i++)); do
   [ "${mount_modes[i]}" = rw ] || continue
@@ -274,6 +299,7 @@ case "$workdir" in /*) ;; *) workdir="/workspace/$workdir" ;; esac
 # anything after `--`. Stored on the container so later sessions reuse them.
 claude_cmd_args=()
 for d in ${mount_dirs[@]+"${mount_dirs[@]}"}; do
+  is_skills_dest "$d" && continue
   case "$d/" in "${workdir%/}/"*) ;; *) claude_cmd_args+=(--add-dir "$d") ;; esac
 done
 claude_cmd_args+=(${claude_args[@]+"${claude_args[@]}"})

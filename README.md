@@ -29,6 +29,17 @@ A mounts.conf may be passed with -m, but defaults to the mounts.conf defined in 
 
 ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) and other `ANTHROPIC_*` settings are passed to each session when set, as is a .env file next to this script. Auth, settings and MCP state persist in a config volume per mount (`claude-docker-config-<hash>`), so a session can't leave hooks or MCP serversbehind for a later session with different access.
 
+## Skills
+
+Two skills directories are mounted read-only at the locations where Claude Code loads them:
+
+- `~/.agents/skills` — global skills, mounted at `~/.claude/skills` in the container
+- `./.agents/skills` — project skills found in the folder you run `claude-docker` from, mounted at `/workspace/.claude/skills`
+
+Each subdirectory is a skill (a folder with a `SKILL.md`).
+
+The skill mounts are fixed when the container is created: if a directory didn't exist yet, remove and recreate the container (or `docker restart` it) to add it. Changes to files inside an already-mounted skills directory are visible immediately.
+
 ## Environment
 
 - `CLAUDE_DOCKER_DIR` (directory with the Dockerfile; default: the directory of 
