@@ -8,7 +8,7 @@ Put a symlink to this script on your PATH, (e.g. `ln -s "$PWD/claude-docker.sh" 
 
 ## Safety
 
-Only directories and regular files can be mounted. A read-write mount may not include this script's directory or any mounts.conf in use. This is because containers should not be able to modify their own permissions orentrypoints. Similarly, no mount may access a symlink inside a read-write mount, since an earlier session could have planted it.
+Only directories and regular files can be mounted. A read-write mount may not include this script's directory or any mounts.conf in use. This is because containers should not be able to modify their own permissions or entrypoints. Similarly, no mount may access a symlink inside a read-write mount, since an earlier session could have planted it.
 
 ## Container Lifecycle
 
