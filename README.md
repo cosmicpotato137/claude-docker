@@ -31,14 +31,13 @@ ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) and other
 
 ## Skills
 
-Two skills directories are mounted read-only at the locations where Claude Code loads them:
+Skills live in `.agents/skills` folders, one subfolder with a `SKILL.md` per skill. Claude Code only loads `.claude/skills`, so each one is mounted again where Claude finds it:
 
-- `~/.agents/skills` — global skills, mounted at `~/.claude/skills` in the container
-- `./.agents/skills` — project skills found in the folder you run `claude-docker` from, mounted at `/workspace/.claude/skills`
+- `~/.agents/skills`: global skills, mounted **read-only** at `~/.claude/skills`.
+- Every `.agents/skills` inside a mounted directory, at any depth (`node_modules` and `.git` are skipped): mounted with the mode of the mount it sits in, so skills in an `rw` mount stay editable. Each is mounted at `/home/node/.agent-skills/<container path>/.claude/skills` and passed to claude with `--add-dir`.
+- `./.agents/skills` in the folder you run `claude-docker` from, when no mount already holds it: mounted read-only at `/workspace/.claude/skills`.
 
-Each subdirectory is a skill (a folder with a `SKILL.md`).
-
-The skill mounts are fixed when the container is created: if a directory didn't exist yet, remove and recreate the container (or `docker restart` it) to add it. Changes to files inside an already-mounted skills directory are visible immediately.
+These mounts are fixed when the container is created. To pick up a skills folder created later, remove the container and run again. Changes inside an already-mounted skills folder show up immediately. Skills found inside mounts don't change the config volume, so adding one keeps your login.
 
 ## Environment
 

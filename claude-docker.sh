@@ -218,10 +218,13 @@ read_mounts_file() {
   done < "$file"
 }
 
-# Hash of the mount set, used to name its config volume.
+# Hash of the mount set, used to name its config volume. Skills directories
+# found inside mounts grant no access of their own, so they're left out: adding
+# one keeps the same volume (and login).
 mount_set_hash() {
   local i
   for ((i = 0; i < ${#mount_srcs[@]}; i++)); do
+    case "${mount_dests[i]}" in "$agent_skills_root"/*) continue ;; esac
     echo "${mount_modes[i]} ${mount_srcs[i]} ${mount_dests[i]}"
   done | LC_ALL=C sort | sha256 | cut -c1-12
 }
@@ -236,10 +239,19 @@ for f in ${mounts_files[@]+"${mounts_files[@]}"}; do
   read_mounts_file "$f"
 done
 
-# Skills: mount the global (~/.agents/skills) and project-local (./.agents/skills)
-# skills directories read-only at the locations where Claude loads them. The
-# destinations are internal plumbing, excluded from the --add-dir loop below.
+# Skills. Claude doesn't read .agents/skills, so each skills directory is
+# mounted again where Claude loads skills:
+# - global ~/.agents/skills: read-only at ~/.claude/skills.
+# - every .agents/skills inside a directory mount: with that mount's mode, as
+#   the .claude/skills of a directory under $agent_skills_root, which claude
+#   gets with --add-dir.
+# - ./.agents/skills of the run folder, unless a mount already holds it:
+#   read-only at /workspace/.claude/skills.
+# These destinations are plumbing, kept out of the generic --add-dir loop below.
+agent_skills_root=/home/node/.agent-skills
+user_mounts=${#mount_srcs[@]}
 skills_dests=()
+skills_add_dirs=()
 is_skills_dest() {
   local d
   for d in ${skills_dests[@]+"${skills_dests[@]}"}; do
@@ -247,19 +259,56 @@ is_skills_dest() {
   done
   return 1
 }
+# add_skills_dir MODE HOST DEST: mount directory HOST at DEST, unless HOST or
+# DEST is mounted already (e.g. ~/.agents/skills when ~ is mounted).
 add_skills_dir() {
-  local host="$1" dest="$2" resolved i
-  [ -d "$host" ] || return 0
+  local mode="$1" host="$2" dest="$3" resolved i
+  [ -d "$host" ] || return 1
   resolved="$(resolve "$host")"
-  # Skip a host already mounted, e.g. ~/.agents/skills when run from $HOME.
   for i in "${!mount_srcs[@]}"; do
-    [ "${mount_srcs[i]}" != "$resolved" ] || return 0
+    [ "${mount_srcs[i]}" != "$resolved" ] && [ "${mount_dests[i]}" != "$dest" ] || return 1
   done
-  add_mount ro "$host:$dest"
+  add_mount "$mode" "$host:$dest"
   skills_dests+=("$dest")
 }
-add_skills_dir "$HOME/.agents/skills" "/home/node/.claude/skills"
-add_skills_dir "$folder/.agents/skills" "/workspace/.claude/skills"
+# owner_mount PATH: print the index of the user mount that container PATH is
+# seen through (the one with the deepest destination containing it), or -1.
+owner_mount() {
+  local i best=-1
+  for ((i = 0; i < user_mounts; i++)); do
+    is_within "$1" "${mount_dests[i]}" || continue
+    if [ "$best" -lt 0 ] || [ ${#mount_dests[i]} -gt ${#mount_dests[best]} ]; then best=$i; fi
+  done
+  echo "$best"
+}
+# in_user_mount HOST: true if host path HOST lies inside a user mount.
+in_user_mount() {
+  local i resolved
+  resolved="$(resolve "$1")"
+  for ((i = 0; i < user_mounts; i++)); do
+    is_within "$resolved" "${mount_srcs[i]}" && return 0
+  done
+  return 1
+}
+
+add_skills_dir ro "$HOME/.agents/skills" /home/node/.claude/skills || true
+for ((i = 0; i < user_mounts; i++)); do
+  [ -d "${mount_srcs[i]}" ] || continue
+  # find doesn't follow symlinks, so none sit on the way to a match.
+  while IFS= read -r -d '' found; do
+    dest="${mount_dests[i]}${found#"${mount_srcs[i]%/}"}"
+    # Skip one hidden by a deeper mount; that mount's own scan covers it.
+    [ "$(owner_mount "$dest")" = "$i" ] || continue
+    parent="$agent_skills_root${dest%/.agents/skills}"
+    if add_skills_dir "${mount_modes[i]}" "$found" "$parent/.claude/skills"; then
+      skills_add_dirs+=("$parent")
+    fi
+  done < <(find "${mount_srcs[i]}" \( -name node_modules -o -name .git \) -prune \
+             -o -path '*/.agents/skills' -type d -print0 -prune 2>/dev/null)
+done
+if [ -d "$folder/.agents/skills" ] && ! in_user_mount "$folder/.agents/skills"; then
+  add_skills_dir ro "$folder/.agents/skills" /workspace/.claude/skills || true
+fi
 
 # Refuse to mount this script or the parent directory
 for ((i = 0; i < ${#mount_srcs[@]}; i++)); do
@@ -295,12 +344,16 @@ volume="${CLAUDE_DOCKER_VOLUME:-claude-docker-config-$(mount_set_hash)}"
 case "$workdir" in /*) ;; *) workdir="/workspace/$workdir" ;; esac
 [ "$workdir" = "/" ] || workdir="${workdir%/}"
 
-# claude's arguments: --add-dir for mounts outside the working directory, then
-# anything after `--`. Stored on the container so later sessions reuse them.
+# claude's arguments: --add-dir for mounts outside the working directory and
+# for found skills directories, then anything after `--`. Stored on the
+# container so later sessions reuse them.
 claude_cmd_args=()
 for d in ${mount_dirs[@]+"${mount_dirs[@]}"}; do
   is_skills_dest "$d" && continue
   case "$d/" in "${workdir%/}/"*) ;; *) claude_cmd_args+=(--add-dir "$d") ;; esac
+done
+for d in ${skills_add_dirs[@]+"${skills_add_dirs[@]}"}; do
+  claude_cmd_args+=(--add-dir "$d")
 done
 claude_cmd_args+=(${claude_args[@]+"${claude_args[@]}"})
 
